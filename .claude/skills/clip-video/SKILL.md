@@ -102,8 +102,11 @@ the joke: `"sfx": [{"word": "bad guy", "sound": "vine-boom"}]`. Sounds: `vine-bo
 shock), `among-us` (sus / "I'm the bad guy" reveal), `anime-wow` (amazement), `rizz` (flirting),
 `romance` (love moment), `capcut-explosion` (overreaction), `fart` / `fart-button` (gross or
 awkward), `bone-crack` (pain, cringe), `punch` (hit, comeback). Use 1–2 per clip, and avoid the
-last 1–2 s, where a long sound gets cut off. Use `"sfx": []` for none. They are mixed quietly under
-the voice automatically.
+last 1–2 s, where a long sound gets cut off. Use `"sfx": []` for none. They are mixed about 3 dB under
+the voice (`"volume": 2` on one sound, or `--sfx-volume 3` for all, makes them louder).
+Each meme sound gets a soft, short screen flash: **green** for positive reactions (anime-wow, rizz,
+romance), **red** for shock/negative ones (the rest). Override with `"flash": "green" | "red" | "none"`
+when the moment's mood differs (e.g. a vine-boom on a hype moment → green); `--no-flash` turns it off.
 
 ## 4c. Caption fixes and expression tags
 - **Misheard words:** if the user (or a clear repeat elsewhere in the video) shows a caption word
@@ -124,9 +127,10 @@ For each clip this adds:
   `--zoom` for the opening zoom-out and punch-ins every 3–5 s around the face.
   It always scales around the face. Camera cuts and splices get a framing change, which hides
   the jump.
-- **Captions**: 1–3 words at a time, bold, popping in word by word. The spoken word lights up in
-  the accent colour, and the `emphasis` words from clips.json stay highlighted. An `.srt` is also
-  written.
+- **Captions**: 1–3 words at a time, bold; the whole line bounces in and the spoken word lights up
+  in the accent colour, and the `emphasis` words from clips.json stay highlighted. An `.srt` is also
+  written to `output/<project>/srt/`, never next to or under the clips (players auto-load it and
+  show the captions twice).
 - **Sound**: at most 2 subtle whooshes: one on the opening zoom and one on an emphasis zoom. The voice is lightly compressed, and the
   whole mix is normalised to -14 LUFS.
 

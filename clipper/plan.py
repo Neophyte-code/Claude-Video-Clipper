@@ -182,7 +182,10 @@ def merge_tokens(words):
     out = []
     for w in words:
         t = w['w'].strip()
-        if out and (t[:1] in ',%-&' or t.startswith('.0') or out[-1]['w'].endswith('-')) and len(t) > 0 \
+        # a trailing hyphen joins only a lowercase continuation ("e-" + "commerce"), not a cut-off
+        # word followed by a new sentence ("what the f-" + "But")
+        hyphen = out and out[-1]['w'].endswith('-') and t[:1].islower()
+        if out and (t[:1] in ',%-&' or t.startswith('.0') or hyphen) and len(t) > 0 \
                 and w['s'] - out[-1]['e'] < 0.3:
             out[-1] = {**out[-1], 'w': (out[-1]['w'] + t).replace(' ', ''), 'e': w['e']}
         else:
@@ -201,6 +204,12 @@ def _split_phrase(ph, max_words, max_chars, max_dur):
     sizes, breaking after commas where possible and never leaving a weak word dangling at a group
     end or a lone word when it can be avoided (DP over break points)."""
     n = len(ph)
+    # words since the previous comma (or phrase start), for each word that ends a comma clause
+    start, cs = [], 0                     # start index of the comma clause each word belongs to
+    for k, c in enumerate(ph):
+        start.append(cs)
+        if c['raw'][-1:] in ',;:':
+            cs = k + 1
 
     def fits(i, j):            # words i..j-1 as one group
         if j - i == 1:
@@ -219,6 +228,12 @@ def _split_phrase(ph, max_words, max_chars, max_dur):
                 c += 8
         if j - i == 1 and n > 1:
             c += 10                                      # lone word, unless it is the whole phrase
+        # a comma inside the group closing 2+ of the group's words ("HOLD ON, HOLD") must be a
+        # break; one-word interjections can share a line ("OH, WAIT", "OH, YEAH")
+        if any(ph[k]['raw'][-1:] in ',;:' and k - max(i, start[k]) >= 1 for k in range(i, j - 1)):
+            c += 150
+        if i > 0 and start[i] < i and ph[i - 1]['raw'][-1:] not in ',;:':
+            c += 8                                       # group starts mid-clause ("ON DO IT")
         return c
     best = [0.0] + [float('inf')] * n
     prev = [0] * (n + 1)
@@ -326,7 +341,7 @@ def caption_groups(meta, upper=True, max_words=3, max_chars=15, max_dur=1.6):
                 cur = []
         cur.append({'text': text, 's': w['s'], 'e': w['e'], 'raw': w['w'],
                     'emph': w['w'].lower().strip('.,!?"') in emph})
-        if w['w'][-1:] in '.?!':
+        if w['w'][-1:] in '.?!-':          # sentence end, or a word cut off mid-way ("f-")
             phrases.append(cur)
             cur = []
     if cur:
@@ -377,11 +392,14 @@ def sfx_cues(transitions, beats, duration, mode='auto', fps=FPS, meta=None):
         at = max(0.0, w['s'] - it['peak'])
         cues.append({'file': it['file'], 'role': 'click', 'offset': it['start'],
                      'length': round(min(it['length'], duration - at), 3), 'at': round(at, 3),
-                     'gain_db': -22, 'norm_db': it.get('norm_db', 0)})
+                     'gain_db': -19, 'norm_db': it.get('norm_db', 0)})
     return cues
 
 
-MEME_LEVEL_DB = -21     # loudest 300 ms of a meme sound, in dBFS before the final mix: ~9 dB under speech
+MEME_LEVEL_DB = -15     # loudest 300 ms of a meme sound, in dBFS before the final mix: ~3 dB under speech
+# soft on-screen flash on each meme sound: green for positive reactions, red for shock/negative ones
+POSITIVE_SOUNDS = {'anime-wow', 'rizz', 'romance'}
+FLASH_COLORS = {'green': '#2EE66B', 'red': '#FF3B30'}
 MEME_MAX_LEN, MEME_MAX = 2.5, 3
 
 
@@ -432,9 +450,12 @@ def meme_cues(meta, duration, existing):
         if length < min(it['length'], MEME_MAX_LEN, 0.6):
             print(f"   ! sfx: {p['sound']} on {p.get('word')!r} is cut off by the clip end, skipped")
             continue
+        flash = p.get('flash') or ('green' if p['sound'] in POSITIVE_SOUNDS else 'red')
         cues.append({'file': it['file'], 'role': 'meme', 'name': p['sound'], 'offset': it['start'],
-                     'length': length, 'at': round(start, 3), 'gain_db': MEME_LEVEL_DB,
-                     'norm_db': -it['loud_db'], 'fade': 0.35 if it['length'] > MEME_MAX_LEN else 0.06})
+                     'length': length, 'at': round(start, 3),
+                     'gain_db': MEME_LEVEL_DB + float(p.get('volume', 0)),     # per-sound tweak in dB
+                     'norm_db': -it['loud_db'], 'fade': 0.35 if it['length'] > MEME_MAX_LEN else 0.06,
+                     'flash': flash if flash in FLASH_COLORS else None, 'flash_at': round(at, 3)})
     return cues
 
 
@@ -456,12 +477,12 @@ def _sfx_cues(transitions, beats, duration, mode, fps):
         cues.append({'file': it['file'], 'role': role, 'offset': round(offset, 3), 'length': round(length, 3),
                      'at': round(at, 3), 'gain_db': gain_db, 'norm_db': it.get('norm_db', 0)})
 
-    add('whoosh', OPEN_FRAMES / fps * 0.5, -18, prefer_len=0.5)          # opening zoom
+    add('whoosh', OPEN_FRAMES / fps * 0.5, -15, prefer_len=0.5)          # opening zoom
     if mode == 'light':
         return cues
     snap = next((t for t in transitions if t['kind'] == 'snap'), None)
     if snap:                                                             # whoosh on the emphasis zoom
-        add('whoosh', snap['t'] + SNAP_FRAMES / fps * 0.4, -20, prefer_len=0.5)
+        add('whoosh', snap['t'] + SNAP_FRAMES / fps * 0.4, -17, prefer_len=0.5)
     return cues
 
 
@@ -489,7 +510,7 @@ def build(meta, brand, opts):
     keys, cam, transitions, beats = build_camera(meta) if opts.get('zoom', True) else \
         ([], [[1.0, W / 2, H / 2]] * int(round(meta['duration'] * fps)), [], [(0, meta['duration'])])
     upper = opts.get('uppercase', True)
-    caps = caption_groups(meta, upper=upper) if opts.get('captions', True) else []
+    caps = caption_groups(meta, upper=upper, max_words=opts.get('words', 1)) if opts.get('captions', True) else []
     if caps:
         caps = sorted(caps + tag_groups(meta, upper), key=lambda c: c['start'])
     if opts.get('caption_y') is None:
@@ -499,6 +520,9 @@ def build(meta, brand, opts):
     for c in caps:
         if c.get('tag') and any(not o.get('tag') and o['start'] < c['end'] and c['start'] < o['end'] for o in caps):
             c['y'] = int((c.get('y') or opts.get('caption_y') or CAPTION_Y) - size * 1.2)
+    sfx = sfx_cues(transitions, beats, meta['duration'], opts.get('sfx', 'auto'), fps, meta)
+    for c in sfx:                                                     # --sfx-volume: all effects, in dB
+        c['gain_db'] += opts.get('sfx_volume', 0.0)
     return {
         'fps': fps, 'width': W, 'height': H,
         'duration': meta['duration'], 'frames': len(cam),
@@ -510,6 +534,8 @@ def build(meta, brand, opts):
             'size': opts.get('size', 96), 'y': opts.get('caption_y') or CAPTION_Y, 'outline': 8, 'uppercase': opts.get('uppercase', True),
         },
         'brand': brand,
-        'sfx': sfx_cues(transitions, beats, meta['duration'], opts.get('sfx', 'auto'), fps, meta),
+        'sfx': sfx,
+        'flashes': [{'at': c['flash_at'], 'color': FLASH_COLORS[c['flash']]} for c in sfx if c.get('flash')]
+                   if opts.get('flash', True) else [],
         'transitions': transitions,
     }

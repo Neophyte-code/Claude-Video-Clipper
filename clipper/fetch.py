@@ -9,6 +9,7 @@ Creates output/<slug>/ with project.json, source/audio.*, transcript/words.json 
 Only the audio is downloaded here; the video is downloaded by `cut`, once clips are picked.
 """
 import argparse
+import re
 import os
 import shutil
 import sys
@@ -131,7 +132,7 @@ def detect_language(audio):
     return info.language, info.language_probability
 
 
-def transcribe(wav, model_name, lang, device):
+def transcribe(wav, model_name, lang, device, prompt=None):
     import soundfile as sf
     audio, sr = sf.read(str(wav), dtype='float32')
     if lang == 'auto':
@@ -143,7 +144,7 @@ def transcribe(wav, model_name, lang, device):
           f'(small.en ~1/5, medium.en ~2/3 of the video length on a laptop CPU; '
           f'the first run also downloads the model) ...')
     pipe = load_pipe(model_name, device)
-    return transcribe_array(pipe, audio, lang), lang
+    return transcribe_array(pipe, audio, lang, prompt=prompt), lang
 
 
 def load_pipe(model_name, device, threads=None):
@@ -155,13 +156,26 @@ def load_pipe(model_name, device, threads=None):
                         cpu_threads=threads or max(1, (os.cpu_count() or 4) - 1))
 
 
-def transcribe_array(pipe, audio, lang, offset=0.0, progress=True):
+def title_prompt(title):
+    """Whisper hint: the video title gives names and topic words ("chameleon", "NPC"); a short
+    punctuated sentence after it keeps normal casing and punctuation (a bare title makes Whisper
+    write lowercase without punctuation)."""
+    if not title:
+        return None
+    t = re.sub(r"[^\w\s'\",.!?()&$%-]", '', title)          # drop emojis
+    t = re.sub(r'\s+', ' ', t).strip(' -')
+    t = re.sub(r'\b[A-Z]{4,}\b', lambda m: m.group().capitalize(), t)   # SHOUTED words; keep GTA, NPC
+    return f'{t}. Okay, so what happened? Wow, that was crazy!' if t else None
+
+
+def transcribe_array(pipe, audio, lang, offset=0.0, progress=True, prompt=None):
     # no VAD (it cuts real speech under loud backgrounds); beam 5 for accuracy; not conditioning
     # on previous text stops one misheard line from snowballing; strict no-speech/log-prob
     # thresholds skip silent stretches instead of hallucinating text into them
     segments, info = pipe.transcribe(audio, language=lang, beam_size=5, word_timestamps=True,
                                      vad_filter=False, condition_on_previous_text=False,
-                                     no_speech_threshold=0.8, log_prob_threshold=-1.5)
+                                     no_speech_threshold=0.8, log_prob_threshold=-1.5,
+                                     initial_prompt=prompt if lang == 'en' else None)
     words, total, last_print = [], info.duration or 1, time.time()
     for seg in segments:
         for w in seg.words or []:
@@ -180,7 +194,7 @@ def transcribe_array(pipe, audio, lang, offset=0.0, progress=True):
     return words
 
 
-def transcribe_windows(wav, windows, model_name, lang, device, cache_dir):
+def transcribe_windows(wav, windows, model_name, lang, device, cache_dir, prompt=None):
     """Hybrid mode: transcribe only the scanned windows. Each window is saved as it finishes, so an
     interrupted run resumes where it stopped."""
     import soundfile as sf
@@ -206,7 +220,7 @@ def transcribe_windows(wav, windows, model_name, lang, device, cache_dir):
         if pipe is None:
             pipe = load_pipe(model_name, device)
         audio, _ = sf.read(str(wav), start=int(w['a'] * sr), stop=int(w['b'] * sr), dtype='float32')
-        ww = transcribe_array(pipe, audio, lang, offset=w['a'], progress=False)
+        ww = transcribe_array(pipe, audio, lang, offset=w['a'], progress=False, prompt=prompt)
         save_json(cache, ww)
         words += ww
         done += w['b'] - w['a']
@@ -292,6 +306,7 @@ def main():
         print(f'-> transcript already exists (use --retranscribe to redo)')
     else:
         wav = to_wav16k(audio_src, pdir / 'source' / 'audio16k.wav')
+        prompt = title_prompt(project.get('title')) if (a.lang in ('auto', 'en')) else None
         t0 = time.time()
         windows = None
         if hybrid:
@@ -313,9 +328,9 @@ def main():
                   f"{fmt_ts(st['seconds_scanned'])} to transcribe "
                   f"({st['seconds_selected'] / max(1, st['seconds_scanned']):.0%})", flush=True)
             words, lang = transcribe_windows(voice_wav(wav), windows, a.model, a.lang, a.device,
-                                             pdir / 'transcript' / 'windows')
+                                             pdir / 'transcript' / 'windows', prompt)
         else:
-            words, lang = transcribe(voice_wav(wav), a.model, a.lang, a.device)
+            words, lang = transcribe(voice_wav(wav), a.model, a.lang, a.device, prompt)
         if not words:
             die('no speech found in this video')
         project['language'] = lang

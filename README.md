@@ -64,9 +64,9 @@ python run.py brand <project> --accent "#FFD60A"
 - **Zooms**: it opens with a quick zoom-out, then alternates wide and punched-in framing
   every few seconds on sentence ends, with a slow push in between. It always scales around
   the face.
-- **Captions**: 1–3 words at a time in bold uppercase (Montserrat), popping in as they're spoken.
+- **Captions**: 1–3 words at a time in bold uppercase (Montserrat), bouncing in line by line.
   The current word lights up in the accent colour, and key words stay highlighted. An `.srt` is
-  included too.
+  included too, in `output/<project>/srt/` (kept away from the clips so video players don't show captions twice).
 - **Brand colours**: Claude uses the creator's known brand colour if it's confident about it.
   Otherwise the accent is pulled from the video's own colours, and it falls back to a classic
   short-form yellow.
