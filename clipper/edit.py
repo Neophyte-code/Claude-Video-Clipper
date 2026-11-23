@@ -181,6 +181,50 @@ def flash_alpha(flashes, t):
     return best
 
 
+def censor_boxes(tracks, t):
+    """[x0, y0, x1, y1] output-px boxes to censor at clip time t. Each track is
+    {"keys": [[t, x0, y0, x1, y1], ...]}: shown from its first to its last key, moving linearly
+    between keys (start a new track at a camera cut so the box jumps instead of sliding)."""
+    out = []
+    for tr in tracks or []:
+        keys = sorted(tr['keys'], key=lambda k: k[0])
+        if not keys[0][0] <= t <= keys[-1][0]:
+            continue
+        b = keys[-1][1:]
+        for a, c in zip(keys, keys[1:]):
+            if a[0] <= t <= c[0]:
+                u = (t - a[0]) / max(c[0] - a[0], 1e-6)
+                b = [p + (q - p) * u for p, q in zip(a[1:], c[1:])]
+                break
+        out.append(b)
+    return out
+
+
+def frost(img, box):
+    """Frosted-glass censor: heavy soft blur, a light milky tint and a faint pane edge. Only the
+    box is processed, so it costs almost nothing per frame."""
+    x0, y0 = max(0, int(box[0])), max(0, int(box[1]))
+    x1, y1 = min(W, int(box[2])), min(H, int(box[3]))
+    w, h = x1 - x0, y1 - y0
+    if w < 8 or h < 8:
+        return
+    roi = img[y0:y1, x0:x1].astype(np.float32)
+    small = cv2.resize(roi, (max(2, w // 12), max(2, h // 12)), interpolation=cv2.INTER_AREA)
+    glass = cv2.resize(cv2.GaussianBlur(small, (0, 0), 1.2), (w, h), interpolation=cv2.INTER_CUBIC)
+    glass = glass * 0.8 + 255 * 0.2                                   # milky frosted tint
+    feather = max(3, min(w, h) // 10)
+    m = np.zeros((h, w), np.float32)
+    cv2.rectangle(m, (feather, feather), (w - 1 - feather, h - 1 - feather), 1.0, -1)
+    m = cv2.GaussianBlur(m, (0, 0), feather / 2)
+    m = np.clip(m * 1.6, 0, 1)[..., None]                              # solid middle, soft edge
+    edge = np.zeros((h, w), np.float32)
+    cv2.rectangle(edge, (feather, feather), (w - 1 - feather, h - 1 - feather), 1.0, 2)
+    edge = cv2.GaussianBlur(edge, (0, 0), 1.0)[..., None] * 0.35       # faint glass-pane rim
+    out = roi * (1 - m) + glass * m
+    out = out * (1 - edge) + 255 * edge
+    img[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
+
+
 def render_python(clip_mp4, plan, audio_wav, out_mp4, workdir):
     need('ffmpeg')
     ass = workdir / f'{out_mp4.stem}.ass'
@@ -217,6 +261,11 @@ def render_python(clip_mp4, plan, audio_wav, out_mp4, workdir):
             if 0.012 < vel < 0.08:
                 out = cv2.addWeighted(out, 0.7, prev, 0.3, 0)
         prev = out
+        boxes = censor_boxes(plan.get('censor'), f / plan['fps'])
+        if boxes:
+            out = out.copy() if out is frame else out
+            for b in boxes:
+                frost(out, b)
         a, bgr = flash_alpha(plan.get('flashes', []), f / plan['fps'])
         if a > 0.005:
             m = np.minimum(flash_mask(H, W) * a, 0.6)
@@ -316,7 +365,7 @@ def main():
         if want and meta['id'] not in want:
             continue
         pick = next((c for c in picks if int(c.get('id', 0)) == meta['id']), {})
-        for key in ('sfx', 'fix', 'tags'):       # editor's latest choices in clips.json win
+        for key in ('sfx', 'fix', 'tags', 'censor'):       # editor's latest choices in clips.json win
             if key in pick:
                 meta[key] = pick[key]
         clip_mp4 = clips_dir / meta['file']
@@ -324,6 +373,9 @@ def main():
         t0 = time.time()
         print(f"-> editing clip {meta['id']}: {meta['title']} ({a.engine} engine)")
         plan = planlib.build(meta, brand, opts)
+        plan['censor'] = meta.get('censor', [])
+        if plan['censor'] and a.engine == 'remotion':
+            print('   ! censor boxes are only drawn by the python engine; use --engine python')
         save_json(work / f"{meta['name']}.plan.json", {k: v for k, v in plan.items() if k != 'cam'})
         wav = work / f"{meta['name']}.mix.wav"
         mix_audio(clip_mp4, plan['sfx'], wav, plan['duration'])

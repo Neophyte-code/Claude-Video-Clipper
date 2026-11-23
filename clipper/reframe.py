@@ -225,11 +225,15 @@ def analyse_streamer(video, start, dur, src_w, src_h, top_h, chunk=4.0):
     shots = scene_cuts(video, start, dur)
     cap = cv2.VideoCapture(str(video))
     out = []
+    seen = {}                       # seconds each box was actually detected (not borrowed)
     for a, b in shots:
         # check the cam every few seconds, so a facecam that moves without a scene cut is followed
         n = max(1, int(round((b - a) / chunk)))
         edges = [a + (b - a) * k / n for k in range(n + 1)]
         cams = [streamer_cam(cap, start + edges[k], start + edges[k + 1], samples=5) for k in range(n)]
+        for k, c in enumerate(cams):
+            if c:
+                seen[tuple(c)] = seen.get(tuple(c), 0) + (edges[k + 1] - edges[k])
         if not any(cams):
             out.append({'a': a, 'b': b, 'cam': None, 'face': face_in_shot(cap, start + a, start + b)})
             continue
@@ -244,12 +248,9 @@ def analyse_streamer(video, start, dur, src_w, src_h, top_h, chunk=4.0):
                 out.append({'a': edges[k], 'b': edges[k + 1], 'cam': cams[k], 'face': None})
     cap.release()
     # within one clip the overlay rarely changes size: a box that shares its corner with a box
-    # seen for longer is the same overlay with a misread edge, so use the longer-seen box
-    seen = {}
-    for s in out:
-        if s['cam']:
-            key = tuple(s['cam'])
-            seen[key] = seen.get(key, 0) + (s['b'] - s['a'])
+    # seen for longer is the same overlay with a misread edge, so use the longer-seen box.
+    # Only real detections count: chunks that borrowed a box (e.g. a long pause menu next to one
+    # misread chunk) must not outvote the box found everywhere else.
     for s in out:
         if s['cam']:
             same_corner = [k for k in seen if abs(k[0] - s['cam'][0]) < 40 and abs(k[1] - s['cam'][1]) < 40]

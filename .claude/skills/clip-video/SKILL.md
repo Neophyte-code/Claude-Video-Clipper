@@ -117,6 +117,12 @@ when the moment's mood differs (e.g. a vine-boom on a hype moment → green); `-
   the facecam at those times (extract a frame with ffmpeg), and add the real ones:
   `"tags": [{"at": 10.4, "text": "SCREAMS", "dur": 2.8}]` (source seconds). Visual reactions
   in long silent stretches can get a tag too. Keep it to 1–4 per clip.
+- **Censor (nudity, gore, private info):** a frosted-glass blur box that follows the subject.
+  Look at the cut clip every 0.5 s (ffmpeg tile with `drawgrid=w=100:h=100`) and write tracks in
+  **clip-output** seconds and 1080x1920 px: `"censor": [{"keys": [[t, x0, y0, x1, y1], ...]}]`.
+  The box moves linearly between keys and shows from the first key to the last; start a new
+  track at a camera cut so it jumps instead of sliding. Keep boxes a little generous, then check
+  frames of the edited clip. Python engine only.
 
 ## 5. Simple edit (optional, recommended)
 ```

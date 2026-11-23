@@ -39,8 +39,9 @@ def ensure_video(pdir, project):
     return existing[0]
 
 
-def snap_range(s, e, words):
-    """Expand/shrink [s, e] to whole words and add small natural handles."""
+def snap_range(s, e, words, exact=False):
+    """Expand/shrink [s, e] to whole words and add small natural handles.
+    exact=True keeps [s, e] as given (e.g. a user's timestamps that open on a silent build-up)."""
     inside = [i for i, w in enumerate(words) if w['e'] > s + 0.05 and w['s'] < e - 0.05]
     if not inside:
         return None
@@ -51,6 +52,8 @@ def snap_range(s, e, words):
     end = words[i1]['e'] + PAD_OUT
     if i1 + 1 < len(words):
         end = min(end, max(words[i1]['e'] + 0.08, words[i1 + 1]['s'] - 0.04))
+    if exact:
+        start, end = s, e
     return max(0.0, start), end, i0, i1
 
 
@@ -83,7 +86,7 @@ def build_clip(video, info, clip, words, out_mp4, horizontal=False, split=None, 
     timeline = 0.0
     clip_words, shots_out, splices = [], [], []
     for k, (s, e) in enumerate(clip['ranges']):
-        snapped = snap_range(s, e, words)
+        snapped = snap_range(s, e, words, clip.get('exact', False))
         if not snapped:
             print(f'   ! range {s}-{e} has no words, skipped')
             continue
@@ -172,7 +175,7 @@ def main():
         cid = int(clip.get('id', i))
         if want and cid not in want:
             continue
-        snapped = [snap_range(s, e, words) for s, e in clip['ranges']]
+        snapped = [snap_range(s, e, words, clip.get('exact', False)) for s, e in clip['ranges']]
         total = sum(x[1] - x[0] for x in snapped if x)
         msgs = boundary_warnings(clip['ranges'], words)
         if total and not 15 <= total <= 90:
