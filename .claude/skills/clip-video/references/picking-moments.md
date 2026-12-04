@@ -90,6 +90,9 @@ Write `output/<project>/clips.json`:
 - `emphasis`: 2–6 single words that carry the meaning (numbers, money, strong verbs, the key
   noun). They stay highlighted in the brand colour in the captions. Use the exact word as spoken.
 - `ranges`: one `[start, end]` pair, or 2–3 pairs for a splice (they play in the listed order).
+- `exact` (optional): `true` keeps the ranges exactly as given instead of snapping them to the first
+  and last spoken word. Use it when the user gave timestamps and the moment opens or ends on a
+  silent build-up (a cutscene, a reveal) that snapping would cut off.
 
 ## Quality checklist (run it before you write the file)
 - [ ] Would a stranger understand it with zero context?

@@ -1,12 +1,13 @@
-"""Step 4 (optional): a simple, clean edit of each cut clip: smooth zooms, word-by-word captions
+"""Step 4 (optional): a simple, clean edit of each cut clip: word-by-word captions (zooms optional)
 in the video's brand colours, and 1-2 subtle whooshes. Loudness normalised for phones.
 
     python run.py edit <project>                         # every clip, python engine
     python run.py edit <project> --clips 2               # one clip
     python run.py edit <project> --engine remotion       # same edit drawn by Remotion (python install.py --remotion)
-    options: --no-zoom  --no-captions  --sfx auto|light|none  --no-upper  --caption-y 1270  --size 96
+    options: --zoom  --words 1  --sfx-volume 0  --no-flash  --no-captions  --sfx auto|light|none  --no-upper  --caption-y 1270  --size 96
 
-Writes edited/NN-title.mp4 (+ .srt captions file for platforms that want one).
+Writes edited/NN-title.mp4 (+ srt/NN-title.srt for platforms that want one; kept away from
+the clips so video players don't auto-load it and show the captions twice).
 """
 import argparse
 import os
@@ -112,22 +113,116 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return f'{h}:{m:02d}:{s:02d}.{cs:02d}'
     events = []
     fps = plan['fps']
+    clean = lambda s: s.replace('{', '(').replace('}', ')')
     for g in plan['captions']:
         g0 = g['start'] - 1 / fps
+        pos = f"\\pos({W // 2},{g.get('y', st['y'])})"
+        if g.get('tag'):
+            # expression tag (*SCREAMS*): smaller italic, accent colour, soft fade + slight tilt
+            size = int(st['size'] * 0.75)
+            text = (f"{{{pos}\\i1\\fs{size}\\1c{accent}\\frz-4\\fscx80\\fscy80\\fad(120,150)"
+                    f"\\t(0,160,0.5,\\fscx100\\fscy100)}}{clean(g['words'][0]['text'])}")
+            events.append(f"Dialogue: 1,{t(g0)},{t(g['end'])},Cap,,0,0,0,,{text}")
+            continue
+        if len(g['words']) == 1:
+            # one word at a time: a quick, gentle pop (85% -> 106% -> 100%); white, or accent for
+            # emphasis words (highlighting the spoken word would make every word the accent colour)
+            w = g['words'][0]
+            col = accent if w.get('emph') else white
+            anim = (f"{{{pos}\\1c{col}\\fscx85\\fscy85\\fad(40,60)"
+                    f"\\t(0,70,0.7,\\fscx106\\fscy106)\\t(70,140,1.4,\\fscx100\\fscy100)}}")
+            events.append(f"Dialogue: 0,{t(g0)},{t(g['end'])},Cap,,0,0,0,,{anim}{clean(w['text'])}")
+            continue
+        # the whole line bounces in at once (70% -> 112% -> 100%), so it stays centred and steady;
+        # the word being spoken lights up in the accent colour, emphasis words stay accented
         parts = []
         for i, w in enumerate(g['words']):
             a = max(0, int((w['s'] - 1 / fps - g0) * 1000))
             nxt = g['words'][i + 1]['s'] if i + 1 < len(g['words']) else None
             b = int(((nxt if nxt is not None else g['end'] + 1) - g0) * 1000)
             col = accent if w.get('emph') else white
-            # hidden until spoken, then pops up (vertical squash -> full + fade), active word in accent colour
-            tag = (f'{{\\alpha&HFF&\\fscy60\\1c{accent}'
-                   f'\\t({a},{a + 1},\\alpha&H00&)\\t({a},{a + 110},0.6,\\fscy100)'
-                   f'\\t({b},{b + 1},\\1c{col})}}')
-            parts.append(tag + w['text'].replace('{', '(').replace('}', ')'))
-        text = f"{{\\pos({W // 2},{g.get('y', st['y'])})}}" + ' '.join(parts)
-        events.append(f"Dialogue: 0,{t(g0)},{t(g['end'])},Cap,,0,0,0,,{text}")
+            tag = f'{{\\1c{col}\\t({a},{a + 1},\\1c{accent})\\t({b},{b + 1},\\1c{col})}}'
+            parts.append(tag + clean(w['text']))
+        anim = (f"{{{pos}\\fscx70\\fscy70\\fad(60,80)"
+                f"\\t(0,110,0.7,\\fscx112\\fscy112)\\t(110,200,1.4,\\fscx100\\fscy100)}}")
+        events.append(f"Dialogue: 0,{t(g0)},{t(g['end'])},Cap,,0,0,0,,{anim}" + ' '.join(parts))
     Path(path).write_text(head + '\n'.join(events) + '\n', encoding='utf-8')
+
+
+FLASH_PEAK = 0.32      # colour over the centre at the hit (faces/captions stay readable)
+FLASH_EDGE = 1.55      # edges glow stronger (~50%), so it reads even on bright footage
+FLASH_RISE, FLASH_FALL = 0.04, 0.35
+_FLASH_MASK = {}
+
+
+def flash_mask(h, w):
+    """Per-pixel strength: 1 in the middle rising to FLASH_EDGE at the frame edges (soft vignette)."""
+    if (h, w) not in _FLASH_MASK:
+        y, x = np.ogrid[-1:1:h * 1j, -1:1:w * 1j]
+        r2 = np.clip((x ** 2 + y ** 2) / 2, 0, 1)
+        _FLASH_MASK[(h, w)] = (1 + (FLASH_EDGE - 1) * r2 ** 0.7).astype(np.float32)[..., None]
+    return _FLASH_MASK[(h, w)]
+
+
+def flash_alpha(flashes, t):
+    """(alpha, bgr colour) of the soft flash at time t: quick rise into the hit, eased fade out."""
+    best = (0.0, None)
+    for fl in flashes:
+        d = t - fl['at']
+        if -FLASH_RISE <= d < 0:
+            a = FLASH_PEAK * (1 + d / FLASH_RISE)
+        elif 0 <= d < FLASH_FALL:
+            a = FLASH_PEAK * (1 - d / FLASH_FALL) ** 2
+        else:
+            continue
+        if a > best[0]:
+            r, g, b = brandlib.hex_to_rgb(fl['color'])
+            best = (a, (b, g, r))
+    return best
+
+
+def censor_boxes(tracks, t):
+    """[x0, y0, x1, y1] output-px boxes to censor at clip time t. Each track is
+    {"keys": [[t, x0, y0, x1, y1], ...]}: shown from its first to its last key, moving linearly
+    between keys (start a new track at a camera cut so the box jumps instead of sliding)."""
+    out = []
+    for tr in tracks or []:
+        keys = sorted(tr['keys'], key=lambda k: k[0])
+        if not keys[0][0] <= t <= keys[-1][0]:
+            continue
+        b = keys[-1][1:]
+        for a, c in zip(keys, keys[1:]):
+            if a[0] <= t <= c[0]:
+                u = (t - a[0]) / max(c[0] - a[0], 1e-6)
+                b = [p + (q - p) * u for p, q in zip(a[1:], c[1:])]
+                break
+        out.append(b)
+    return out
+
+
+def frost(img, box):
+    """Frosted-glass censor: heavy soft blur, a light milky tint and a faint pane edge. Only the
+    box is processed, so it costs almost nothing per frame."""
+    x0, y0 = max(0, int(box[0])), max(0, int(box[1]))
+    x1, y1 = min(W, int(box[2])), min(H, int(box[3]))
+    w, h = x1 - x0, y1 - y0
+    if w < 8 or h < 8:
+        return
+    roi = img[y0:y1, x0:x1].astype(np.float32)
+    small = cv2.resize(roi, (max(2, w // 12), max(2, h // 12)), interpolation=cv2.INTER_AREA)
+    glass = cv2.resize(cv2.GaussianBlur(small, (0, 0), 1.2), (w, h), interpolation=cv2.INTER_CUBIC)
+    glass = glass * 0.8 + 255 * 0.2                                   # milky frosted tint
+    feather = max(3, min(w, h) // 10)
+    m = np.zeros((h, w), np.float32)
+    cv2.rectangle(m, (feather, feather), (w - 1 - feather, h - 1 - feather), 1.0, -1)
+    m = cv2.GaussianBlur(m, (0, 0), feather / 2)
+    m = np.clip(m * 1.6, 0, 1)[..., None]                              # solid middle, soft edge
+    edge = np.zeros((h, w), np.float32)
+    cv2.rectangle(edge, (feather, feather), (w - 1 - feather, h - 1 - feather), 1.0, 2)
+    edge = cv2.GaussianBlur(edge, (0, 0), 1.0)[..., None] * 0.35       # faint glass-pane rim
+    out = roi * (1 - m) + glass * m
+    out = out * (1 - edge) + 255 * edge
+    img[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
 
 
 def render_python(clip_mp4, plan, audio_wav, out_mp4, workdir):
@@ -166,6 +261,15 @@ def render_python(clip_mp4, plan, audio_wav, out_mp4, workdir):
             if 0.012 < vel < 0.08:
                 out = cv2.addWeighted(out, 0.7, prev, 0.3, 0)
         prev = out
+        boxes = censor_boxes(plan.get('censor'), f / plan['fps'])
+        if boxes:
+            out = out.copy() if out is frame else out
+            for b in boxes:
+                frost(out, b)
+        a, bgr = flash_alpha(plan.get('flashes', []), f / plan['fps'])
+        if a > 0.005:
+            m = np.minimum(flash_mask(H, W) * a, 0.6)
+            out = (out * (1 - m) + np.array(bgr, np.float32) * m).astype(np.uint8)
         enc.stdin.write(out.tobytes())
         f += 1
     enc.stdin.close()
@@ -218,8 +322,16 @@ def main():
     ap.add_argument('project')
     ap.add_argument('--clips', default=None)
     ap.add_argument('--engine', default='python', choices=['python', 'remotion'])
-    ap.add_argument('--no-zoom', action='store_true')
+    # zooms are off by default (user preference: a steady frame); --zoom brings them back
+    ap.add_argument('--zoom', dest='zoom', action='store_true', default=False,
+                    help='add the punch-in / zoom-out camera moves (off by default)')
+    ap.add_argument('--no-zoom', dest='zoom', action='store_false', help=argparse.SUPPRESS)
     ap.add_argument('--no-captions', action='store_true')
+    ap.add_argument('--sfx-volume', type=float, default=0.0,
+                    help='louder/quieter sound effects in dB, e.g. 3 or -3 (default 0)')
+    ap.add_argument('--no-flash', action='store_true', help='no colour flash on meme sound effects')
+    ap.add_argument('--words', type=int, default=1,
+                    help='words per caption (default 1: one word at a time; 2-3 for short phrases)')
     ap.add_argument('--sfx', default='auto', choices=['auto', 'light', 'none'])
     ap.add_argument('--no-upper', action='store_true', help='sentence case captions instead of UPPERCASE')
     ap.add_argument('--caption-y', type=int, default=None,
@@ -243,8 +355,9 @@ def main():
     from .cut import ensure_video
     brand = brandlib.resolve(pdir, ensure_video(pdir, load_json(pdir / 'project.json')))
     print(f"-> brand colours: accent {brand['accent']} ({brand['source']})")
-    opts = {'zoom': not a.no_zoom, 'captions': not a.no_captions, 'sfx': a.sfx,
-            'uppercase': not a.no_upper, 'caption_y': a.caption_y, 'size': a.size}
+    opts = {'zoom': a.zoom, 'captions': not a.no_captions, 'sfx': a.sfx,
+            'uppercase': not a.no_upper, 'words': max(1, a.words),
+            'sfx_volume': a.sfx_volume, 'flash': not a.no_flash, 'caption_y': a.caption_y, 'size': a.size}
     picks = (load_json(pdir / 'clips.json') or {}).get('clips', [])
     done = []
     for mpath in metas:
@@ -252,19 +365,30 @@ def main():
         if want and meta['id'] not in want:
             continue
         pick = next((c for c in picks if int(c.get('id', 0)) == meta['id']), {})
-        if 'sfx' in pick:
-            meta['sfx'] = pick['sfx']
+        for key in ('sfx', 'fix', 'tags', 'censor'):       # editor's latest choices in clips.json win
+            if key in pick:
+                meta[key] = pick[key]
         clip_mp4 = clips_dir / meta['file']
         out = out_dir / meta['file']
         t0 = time.time()
         print(f"-> editing clip {meta['id']}: {meta['title']} ({a.engine} engine)")
         plan = planlib.build(meta, brand, opts)
+        plan['censor'] = meta.get('censor', [])
+        if plan['censor'] and a.engine == 'remotion':
+            print('   ! censor boxes are only drawn by the python engine; use --engine python')
         save_json(work / f"{meta['name']}.plan.json", {k: v for k, v in plan.items() if k != 'cam'})
         wav = work / f"{meta['name']}.mix.wav"
         mix_audio(clip_mp4, plan['sfx'], wav, plan['duration'])
         (render_remotion if a.engine == 'remotion' else render_python)(clip_mp4, plan, wav, out, work)
         if plan['captions']:
-            write_srt(plan, out.with_suffix('.srt'))
+            # never next to or under the clips: players (VLC, MPC, ...) auto-load a same-name .srt
+            # from the clip's folder and its subtitles/ or subs/ subfolders, which shows the
+            # captions twice (burned in + subtitle track). Kept at project level for uploads.
+            srt_dir = pdir / 'srt'
+            srt_dir.mkdir(exist_ok=True)
+            write_srt(plan, srt_dir / out.with_suffix('.srt').name)
+            for old in (out.with_suffix('.srt'), out_dir / 'subtitles' / out.with_suffix('.srt').name):
+                old.unlink(missing_ok=True)
         wav.unlink(missing_ok=True)
         sfx = ', '.join(f"{c.get('name', c['role'])}@{c['at'] + 0:.1f}s" for c in plan['sfx']) or 'none'
         print(f"   ok {out.name}  zooms:{len(plan['transitions'])}  captions:{len(plan['captions'])}  "

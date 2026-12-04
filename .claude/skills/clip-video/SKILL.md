@@ -102,25 +102,45 @@ the joke: `"sfx": [{"word": "bad guy", "sound": "vine-boom"}]`. Sounds: `vine-bo
 shock), `among-us` (sus / "I'm the bad guy" reveal), `anime-wow` (amazement), `rizz` (flirting),
 `romance` (love moment), `capcut-explosion` (overreaction), `fart` / `fart-button` (gross or
 awkward), `bone-crack` (pain, cringe), `punch` (hit, comeback). Use 1–2 per clip, and avoid the
-last 1–2 s, where a long sound gets cut off. Use `"sfx": []` for none. They are mixed quietly under
-the voice automatically.
+last 1–2 s, where a long sound gets cut off. Use `"sfx": []` for none. They are mixed about 3 dB under
+the voice (`"volume": 2` on one sound, or `--sfx-volume 3` for all, makes them louder).
+Each meme sound gets a soft, short screen flash: **green** for positive reactions (anime-wow, rizz,
+romance), **red** for shock/negative ones (the rest). Override with `"flash": "green" | "red" | "none"`
+when the moment's mood differs (e.g. a vine-boom on a hype moment → green); `--no-flash` turns it off.
+
+## 4c. Caption fixes and expression tags
+- **Misheard words:** if the user (or a clear repeat elsewhere in the video) shows a caption word
+  is wrong, add `"fix": [{"from": "give me bed", "to": "give me banned"}]` to the clip. Only fix
+  what you are sure of; never invent lines.
+- **Expression tags** (`*SCREAMS*`, `*SIGHS*`, `*LAUGHS*`, `*SMIRKS*`, `*DISGUSTED*`): run
+  `python run.py sounds <project> --clip N` to list wordless screams/shouts and soft sounds, check
+  the facecam at those times (extract a frame with ffmpeg), and add the real ones:
+  `"tags": [{"at": 10.4, "text": "SCREAMS", "dur": 2.8}]` (source seconds). Visual reactions
+  in long silent stretches can get a tag too. Keep it to 1–4 per clip.
+- **Censor (nudity, gore, private info):** a frosted-glass blur box that follows the subject.
+  Look at the cut clip every 0.5 s (ffmpeg tile with `drawgrid=w=100:h=100`) and write tracks in
+  **clip-output** seconds and 1080x1920 px: `"censor": [{"keys": [[t, x0, y0, x1, y1], ...]}]`.
+  The box moves linearly between keys and shows from the first key to the last; start a new
+  track at a camera cut so it jumps instead of sliding. Keep boxes a little generous, then check
+  frames of the edited clip. Python engine only.
 
 ## 5. Simple edit (optional, recommended)
 ```
 python run.py edit <project>
 ```
 For each clip this adds:
-- **Zooms**: it opens on a quick zoom-out, then alternates wide and punched-in framing about
-  every 3–5 s on sentence ends, with one or two smooth emphasis zooms and a slow push in between.
+- **No zooms by default**: the frame stays steady (the user prefers it). Only if asked, add
+  `--zoom` for the opening zoom-out and punch-ins every 3–5 s around the face.
   It always scales around the face. Camera cuts and splices get a framing change, which hides
   the jump.
-- **Captions**: 1–3 words at a time, bold, popping in word by word. The spoken word lights up in
-  the accent colour, and the `emphasis` words from clips.json stay highlighted. An `.srt` is also
-  written.
+- **Captions**: 1–3 words at a time, bold; the whole line bounces in and the spoken word lights up
+  in the accent colour, and the `emphasis` words from clips.json stay highlighted. An `.srt` is also
+  written to `output/<project>/srt/`, never next to or under the clips (players auto-load it and
+  show the captions twice).
 - **Sound**: at most 2 subtle whooshes: one on the opening zoom and one on an emphasis zoom. The voice is lightly compressed, and the
   whole mix is normalised to -14 LUFS.
 
-Options: `--sfx light|none`, `--no-zoom`, `--no-captions`, `--no-upper` (sentence case),
+Options: `--sfx light|none`, `--zoom`, `--no-captions`, `--no-upper` (sentence case),
 `--caption-y 1270` (higher number = lower on screen), `--size 96`, `--engine remotion`.
 Read `references/editing.md` if the user wants a different look.
 
